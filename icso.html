@@ -389,12 +389,13 @@ let sheetPair = null;
 try { sheetPair = JSON.parse(localStorage.getItem(sheetPairKey)); } catch {}
 let sheetTimer, sheetBusy = false, confirmedSummary = null, sheetMessage = '';
 const sheetEndpoint = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
+const deploymentId = /^[\w-]+$/;
 const sheetCode = /^[a-f0-9]{64}$/;
 
 function sheetSettings() {
   const dialog = document.getElementById('sheet-settings');
   dialog.querySelector('form').reset();
-  dialog.querySelector('[name=endpoint]').value = sheetPair?.url || '';
+  dialog.querySelector('[name=deployment]').value = sheetPair?.url?.match(/\/s\/([\w-]+)\/exec$/)?.[1] || '';
   showSheetStatus();
   dialog.showModal();
 }
@@ -406,10 +407,12 @@ function showSheetStatus() {
 
 function pairSheet(event) {
   event.preventDefault();
-  const {endpoint, code} = event.currentTarget.elements;
-  const url = endpoint.value.trim(), token = code.value.trim();
-  if (!sheetEndpoint.test(url) || !sheetCode.test(token)) {
-    sheetMessage = 'Enter the Apps Script deployment URL ending in /exec and the 64-character pairing code.';
+  const {deployment, code} = event.currentTarget.elements;
+  const id = deployment.value.trim();
+  const token = code.value.trim();
+  const url = 'https://script.google.com/macros/s/' + id + '/exec';
+  if (!deploymentId.test(id) || !sheetCode.test(token)) {
+    sheetMessage = 'Enter the Deployment ID and the 64-character pairing code.';
     showSheetStatus();
     return;
   }
@@ -444,7 +447,22 @@ function collectSheetSummary() {
       .map(entry => [entry.date, 'Mock ' + (i + 1), entry.marks, entry.max]));
   const mocks = [...reserved, ...chapterMocks]
     .sort((a, b) => b[0].localeCompare(a[0])).slice(0, 100);
-  return {chapters, mocks};
+  const openMistakes = Object.entries(ledger());
+  const mistakes = openMistakes
+    .sort(([a, left], [b, right]) => right.day - left.day || right.count - left.count || a.localeCompare(b))
+    .slice(0, 500)
+    .map(([id, entry]) => {
+      const question = scoreQuestions[id];
+      const number = id.split(':')[1];
+      const pastPaper = id.startsWith('p:');
+      const topic = pastPaper ? '2025 paper · Q' + number :
+        validConcept(question?.key) ? lessonName(question.key) : 'Exam review';
+      const prompt = question?.q || (pastPaper ? 'See question ' + number + ' in the 2025 paper.' : 'Question ' + id);
+      const answer = question?.options?.[question.a] ?? (pastPaper ? PAPER_KEY[number]?.[0] : '');
+      return [id, topic.slice(0, 160), String(prompt).slice(0, 800),
+        String(answer ?? '').slice(0, 300), entry.count, entry.day];
+    });
+  return {chapters, mocks, mistakes, mistakeTotal: openMistakes.length};
 }
 
 function queueSheetSummary() {
@@ -496,7 +514,7 @@ document.body.insertAdjacentHTML('beforeend', `
     <h2 class="h1">Google Sheet sync</h2>
     <p>Send chapter completion and scores to your private Google Sheet.</p>
     <form onsubmit="pairSheet(event)">
-      <label>Apps Script web app URL<input class="input w-full" name="endpoint" type="url" required spellcheck="false"></label>
+      <label>Deployment ID<input class="input w-full" name="deployment" type="text" required spellcheck="false" autocomplete="off"></label>
       <label>Pairing code<input class="input w-full" name="code" type="password" required autocomplete="off"></label>
       <div class="actions">
         <button class="btn btn-primary">Pair and sync</button>
@@ -520,4 +538,5 @@ setInterval(queueSheetSummary, 60000);
 queueSheetSummary();
 
 function sheetSyncReady(){queueSheetSummary()}
+
 </script></body></html>
