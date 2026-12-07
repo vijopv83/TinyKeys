@@ -484,7 +484,33 @@ function collectSheetSummary() {
       return [id, topic.slice(0, 160), String(prompt).slice(0, 800),
         String(answer ?? '').slice(0, 300), entry.count, entry.day];
     });
-  return {chapters, mocks, mistakes, mistakeTotal: openMistakes.length};
+  return {chapters, mocks, mistakes, mistakeTotal: openMistakes.length, analytics: collectParentAnalytics()};
+}
+
+function collectParentAnalytics() {
+  const chapterStats = units.map((_, index) => [index + 1, 0, 0, 0, 0, 0]);
+  const currentDay = today();
+  const activity = Array.from({length: 30}, (_, i) => {
+    const day = currentDay - 29 + i;
+    return [day, Number.isSafeInteger(C.days?.[day]) ? C.days[day] : 0, 0, 0, 0, 0];
+  });
+  for (const attempt of C.attempts || []) {
+    if (!attempt) continue;
+    const dayStats = activity[attempt.day - currentDay + 29];
+    const key = attempt.key;
+    const stats = validConcept(key) ? chapterStats[splitKey(key)[0]] : null;
+    if (dayStats) dayStats[2]++;
+    if (attempt.assisted && stats) stats[5]++;
+    if (attempt.independent && !attempt.assisted && !attempt.review) {
+      if (stats) { stats[1]++; if (attempt.right) stats[2]++; }
+      if (dayStats) { dayStats[3]++; if (attempt.right) dayStats[4]++; }
+    }
+    if (attempt.review && !attempt.assisted) {
+      if (stats) { stats[3]++; if (attempt.right) stats[4]++; }
+      if (dayStats) dayStats[5]++;
+    }
+  }
+  return {chapterStats, activity};
 }
 
 function queueSheetSummary() {
@@ -613,4 +639,4 @@ queueSheetSummary();
 
 function sheetSyncReady(){queueSheetSummary()}
 
-</script><footer style="padding:20px 12px;text-align:center;font-size:12px;opacity:.8" aria-label="App version">ICSO Study Lab · Version 2026.12.08.4</footer></body></html>
+</script><footer style="padding:20px 12px;text-align:center;font-size:12px;opacity:.8" aria-label="App version">ICSO Study Lab · Version 2026.12.08.5</footer></body></html>
