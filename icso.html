@@ -600,11 +600,19 @@ async function sendSheetSummary() {
     };
     const stage = typeof result?.stage === 'string' && /^[a-z_]{1,40}$/.test(result.stage) ? result.stage : undefined;
     const receiverCode = Object.hasOwn(reason, result?.code) ? result.code : undefined;
+    const detail = result?.detail;
+    const validation = receiverCode === 'INVALID_SUMMARY' &&
+      typeof detail?.section === 'string' && /^[a-z_]{1,30}$/.test(detail.section) &&
+      typeof detail.rule === 'string' && /^[a-z_]{1,40}$/.test(detail.rule) ?
+      {section: detail.section, rule: detail.rule,
+        row: Number.isInteger(detail.row) && detail.row > 0 ? detail.row : undefined} : undefined;
+    const validationMessage = validation ? ' Section: ' + validation.section +
+      (validation.row ? ', row ' + validation.row : '') + ' (' + validation.rule + ').' : '';
     console.info('[ICSO Sheets] Response', {requestId, status: response.status,
-      confirmed: result?.ok === true, receiverCode, stage, elapsedMs: Math.round(performance.now() - started)});
+      confirmed: result?.ok === true, receiverCode, stage, validation, elapsedMs: Math.round(performance.now() - started)});
     if (result?.ok === false) throw new Error((reason[receiverCode] ||
       'The receiver reported failure without details. Check that the diagnostic receiver is deployed.') +
-      (stage ? ' Stage: ' + stage + '.' : ''));
+      (stage ? ' Stage: ' + stage + '.' : '') + validationMessage);
     if (result?.ok !== true) throw new Error('Google returned an unexpected response. Check that the Deployment ID points to the ICSO receiver.');
     if (sheetPair === pairing) {
       confirmedSummary = summary;
@@ -680,4 +688,4 @@ queueSheetSummary();
 
 function sheetSyncReady(){queueSheetSummary()}
 
-</script><footer style="padding:20px 12px;text-align:center;font-size:12px;opacity:.8" aria-label="App version">ICSO Study Lab · Version 2026.12.08.8</footer></body></html>
+</script><footer style="padding:20px 12px;text-align:center;font-size:12px;opacity:.8" aria-label="App version">ICSO Study Lab · Version 2026.12.08.9</footer></body></html>
