@@ -414,7 +414,7 @@ function sheetSettings() {
 function showSheetStatus() {
   const state = !sheetPair ? 'Disconnected' : !navigator.onLine ? 'Offline' : sheetState;
   const tone = state === 'Connected' ? 'green' :
-    ['Syncing', 'Awaiting confirmation', 'Offline'].includes(state) ? 'orange' :
+    ['Syncing', 'Awaiting confirmation', 'Offline', 'Partially synced'].includes(state) ? 'orange' :
     state === 'Disconnected' ? 'neutral' : 'red';
   for (const id of ['sheet-header-state', 'sheet-detail-state']) {
     const label = document.getElementById(id);
@@ -503,7 +503,7 @@ function collectSheetSummary() {
       return [id, topic.slice(0, 160), String(prompt).slice(0, 800),
         String(answer ?? '').slice(0, 300), entry.count, entry.day];
     });
-  return {chapters, mocks, mistakes, mistakeTotal: openMistakes.length, analytics: collectParentAnalytics()};
+  return {chapters, mocks, mistakes, mistakeTotal: openMistakes.length, analytics: collectParentAnalytics(), recovery: recoverySummary()};
 }
 
 function collectParentAnalytics() {
@@ -564,7 +564,6 @@ async function sendSheetSummary() {
     return;
   }
   if (summary === confirmedSummary) {
-    sheetState = 'Connected';
     showSheetStatus();
     return;
   }
@@ -616,9 +615,13 @@ async function sendSheetSummary() {
     if (result?.ok !== true) throw new Error('Google returned an unexpected response. Check that the Deployment ID points to the ICSO receiver.');
     if (sheetPair === pairing) {
       confirmedSummary = summary;
-      sheetState = 'Connected';
+      const skipped = result.code === 'PARTIAL' && Number.isSafeInteger(result.detail?.skippedMistakes) ?
+        result.detail.skippedMistakes : 0;
+      sheetState = skipped ? 'Partially synced' : 'Connected';
       sheetLastConfirmed = new Date();
-      sheetMessage = 'Google Sheets confirmed this progress update.';
+      sheetMessage = skipped ? 'Google saved the progress summary. ' + skipped +
+        ' missed-question rows were skipped. See Weekly parent view for details.' :
+        'Google Sheets confirmed this progress update.';
     }
   } catch (error) {
     console.warn('[ICSO Sheets] Sync unconfirmed', {requestId, errorType: error.name,
@@ -671,6 +674,179 @@ parentDashboard = function() {
   return sheetParentDashboard() +
     '<section class="panel"><button class="btn btn-outline" onclick="sheetSettings()">Google Sheet sync</button></section>';
 };
+let recoverySession = null;
+const recoveryStages = {retry: 'Needs retry', corrected: 'Corrected', recalled: 'Recalled unaided'};
+
+function recoveryRecords() {
+  return C.parentRecovery ||= {};
+}
+
+function recordRecoveryMiss(question, day) {
+  if (!validConcept(question?.key)) return;
+  recoveryRecords()[question.key] = {id: question.id, missed: day, stage: 'retry'};
+}
+
+function correctRecoveryQuestion(question, day) {
+  const record = recoveryRecords()[question?.key];
+  if (!record || record.id !== question.id || record.stage !== 'retry') return;
+  record.stage = 'corrected';
+  record.corrected = day;
+}
+
+function recoveryTargets() {
+  const records = {...recoveryRecords()};
+  for (const [id, entry] of Object.entries(ledger())) {
+    const question = scoreQuestions[id];
+    if (!validConcept(question?.key)) continue;
+    const record = records[question.key];
+    if (!record || (record.stage !== 'retry' && entry.day > (record.recalled ?? record.corrected ?? record.missed))) {
+      records[question.key] = {id, missed: entry.day, stage: 'retry'};
+    }
+  }
+  return Object.entries(records).filter(([key, row]) =>
+    validConcept(key) && scoreQuestions[row.id]?.key === key && Object.hasOwn(recoveryStages, row.stage));
+}
+
+function freshRecoveryQuestion(key, excluded) {
+  return pool.find(q => q.key === key && q.id !== excluded && !C.seen[q.id]) || null;
+}
+
+const previousRecoveryNote = noteMistake;
+noteMistake = function(id, right, assisted = false) {
+  const question = scoreQuestions[id];
+  const open = ledger()[id];
+  previousRecoveryNote(id, right, assisted);
+  if (!right) recordRecoveryMiss(question, today());
+  else if (open && !assisted && validConcept(question?.key)) {
+    if (!recoveryRecords()[question.key]) recordRecoveryMiss(question, open.day);
+    correctRecoveryQuestion(question, today());
+  }
+};
+
+const previousRecoveryAnswer = recordAnswer;
+recordAnswer = function(question, right, assisted, review = false) {
+  const unseen = !C.seen[question.id];
+  const record = recoveryRecords()[question.key];
+  const ready = right && !assisted && unseen && record?.stage === 'corrected' &&
+    record.corrected < today() && record.id !== question.id;
+  const result = previousRecoveryAnswer(question, right, assisted, review);
+  if (ready) {
+    record.stage = 'recalled';
+    record.recalled = today();
+    coachSave();
+  }
+  return result;
+};
+
+function startRecovery() {
+  const targets = recoveryTargets();
+  const due = targets.find(([key, row]) => row.stage === 'corrected' &&
+    row.corrected < today() && freshRecoveryQuestion(key, row.id));
+  const next = due || targets.filter(([, row]) => row.stage === 'retry')
+    .sort((a, b) => (ledger()[b[1].id]?.count || 0) - (ledger()[a[1].id]?.count || 0))[0];
+  if (!next) recoverySession = null;
+  else {
+    const [key, row] = next;
+    if (due) {
+      recoverySession = {key, target: freshRecoveryQuestion(key, row.id), phase: 'recall'};
+    } else {
+      const target = scoreQuestions[row.id];
+      const example = pool.find(q => q.key === key && q.id !== target.id);
+      const guided = pool.find(q => q.key === key && q.id !== target.id && q.id !== example?.id);
+      recoverySession = {key, target, example, guided, phase: example ? 'example' : 'retry'};
+      if (!recoveryRecords()[key]) recoveryRecords()[key] = row;
+    }
+  }
+  showRecoveryStep();
+  document.getElementById('recovery-dialog').showModal();
+}
+
+function recoveryAdvance() {
+  const session = recoverySession;
+  if (!session) return;
+  session.phase = session.phase === 'example' && session.guided ? 'guided' : 'retry';
+  session.feedback = null;
+  showRecoveryStep();
+}
+
+function recoveryChoose(index) {
+  const session = recoverySession;
+  if (!session || session.feedback || !['guided', 'retry', 'recall'].includes(session.phase)) return;
+  const question = session.phase === 'guided' ? session.guided : session.target;
+  if (!Number.isInteger(index) || index < 0 || index >= question.options.length) return;
+  const right = index === question.a;
+  if (session.phase !== 'guided') {
+    recordAnswer(question, right, false, session.phase === 'recall');
+    coachSave();
+  } else {
+    // Worked and guided items are exposed before a future recall check.
+    C.seen[question.id] = (C.seen[question.id] || 0) + 1;
+    coachSave();
+  }
+  session.feedback = {right, announcement: right ?
+    session.phase === 'recall' ? 'Recalled unaided on a fresh question.' :
+      session.phase === 'retry' ? 'Corrected. We’ll check a fresh question on a later study day.' : 'Correct. Now try without the example.' :
+    'Read the explanation and try the concept again in a new session.'};
+  showRecoveryStep();
+}
+
+function showRecoveryStep() {
+  const dialog = document.getElementById('recovery-content');
+  const session = recoverySession;
+  if (!session) {
+    dialog.innerHTML = '<h2 class="h1">Focused review</h2><p>No retry or fresh recall question is ready. Return after your next study session.</p>';
+    return;
+  }
+  const phase = session.phase;
+  const question = phase === 'example' ? session.example : phase === 'guided' ? session.guided : session.target;
+  const titles = {example:'Worked example', guided:'Guided practice', retry:'Retry without hints', recall:'Fresh recall check'};
+  const notes = phase === 'example' || session.feedback ?
+    '<p><strong>' + esc(question.options[question.a]) + '</strong></p><p>' + esc(question.exp || '') + '</p>' : '';
+  let action;
+  if (phase === 'example') {
+    C.seen[question.id] = (C.seen[question.id] || 0) + 1;
+    coachSave();
+    action = '<button class="btn btn-primary" onclick="recoveryAdvance()">Continue</button>';
+  } else if (session.feedback) {
+    action = '<p role="status">' + esc(session.feedback.announcement) + '</p>' +
+      (phase === 'guided' ? '<button class="btn btn-primary" onclick="recoveryAdvance()">Try without hints</button>' : '');
+  } else {
+    action = question.options.map((option, i) =>
+      '<button class="btn btn-outline" onclick="recoveryChoose(' + i + ')">' + esc(option) + '</button>').join(' ');
+  }
+  dialog.innerHTML = '<p>' + esc(lessonName(session.key)) + '</p><h2 class="h1">' + titles[phase] +
+    '</h2><p>' + esc(question.q) + '</p>' + (question.fig || '') + notes + action;
+}
+
+function recoverySummary() {
+  const counts = [0, 0, 0, 0];
+  const states = ['retry', 'corrected', 'recalled'];
+  for (const [, row] of recoveryTargets()) {
+    counts[states.indexOf(row.stage)]++;
+    if (row.stage === 'recalled' && row.recalled >= today() - 6) counts[3]++;
+  }
+  return counts;
+}
+
+document.body.insertAdjacentHTML('beforeend',
+  '<dialog id="recovery-dialog" class="modal"><div class="modal-box">' +
+  '<div id="recovery-content"></div><form method="dialog"><button class="btn">Close</button></form></div></dialog>');
+document.getElementById('recovery-dialog').addEventListener('close', () => render());
+const recoveryDashboard = dashboard;
+dashboard = function() {
+  const [retry, corrected] = recoverySummary();
+  if (!retry && !corrected) return recoveryDashboard();
+  return '<section class="panel"><h2>Focused review</h2><p>' + retry + ' concepts need a retry · ' +
+    corrected + ' corrected, awaiting fresh recall</p><button class="btn btn-primary" onclick="startRecovery()">Start focused review</button></section>' + recoveryDashboard();
+};
+const recoveryParent = parentDashboard;
+parentDashboard = function() {
+  const [retry, corrected, recalled, thisWeek] = recoverySummary();
+  return '<section class="panel"><h2>Mistake recovery</h2><p>' + retry + ' need a retry · ' + corrected +
+    ' corrected · ' + recalled + ' recalled unaided (' + thisWeek + ' in the last 7 days)</p>' +
+    '<button class="btn btn-outline" onclick="startRecovery()">Open focused review</button></section>' + recoveryParent();
+};
+
 window.addEventListener('online', () => {
   if (sheetPair) {
     confirmedSummary = null;
@@ -684,8 +860,9 @@ window.addEventListener('offline', showSheetStatus);
 window.addEventListener('focus', queueSheetSummary);
 setInterval(queueSheetSummary, 60000);
 showSheetStatus();
+render();
 queueSheetSummary();
 
 function sheetSyncReady(){queueSheetSummary()}
 
-</script><footer style="padding:20px 12px;text-align:center;font-size:12px;opacity:.8" aria-label="App version">ICSO Study Lab · Version 2026.12.08.9</footer></body></html>
+</script><footer style="padding:20px 12px;text-align:center;font-size:12px;opacity:.8" aria-label="App version">ICSO Study Lab · Version 2026.12.08.11</footer></body></html>
