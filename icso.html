@@ -66,7 +66,7 @@ let STORE='icso-ch1-v2';
 let S={done:[],known:[],answers:{},testIds:[],index:0,result:null,mistakes:[],best:0,theme:'light',started:0,mode:'full'};
 try{S={...S,...JSON.parse(localStorage.getItem(STORE)||'{}')}}catch(e){}
 let page='home', revealed=new Set(), reviewOnly=false;const $=id=>document.getElementById(id);const esc=x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function save(){S.bankSize=D.qs.length;try{localStorage.setItem(STORE,JSON.stringify(S))}catch(e){}}
+function save(){S.bankSize=D.qs.length;try{localStorage.setItem(STORE,JSON.stringify(S))}catch(e){};if(typeof sheetSyncReady === "function")sheetSyncReady()}
 function show(p){page=p;$('sidebar').classList.remove('open');render();window.scrollTo({top:0,behavior:'instant'});}
 function toggleTheme(){S.theme=S.theme==='light'?'dark':'light';applyTheme();save();}function applyTheme(){document.documentElement.dataset.theme=S.theme;$('theme').textContent=S.theme==='light'?'Dark mode':'Light mode';}applyTheme();$('theme').onclick=toggleTheme;$('menu').onclick=()=>$('sidebar').classList.toggle('open');
 function nav(){let items=[['dashboard','Course dashboard'],['parent','Parent dashboard'],['mocks','Mock exam centre'],['home','Chapter overview'],['paper','2025 past paper'],['gallery',chapterIndex===0?'Visual device lab':'Concept lab'],['flash',D.terms.length+' flashcards'],['test',D.qs.length+'-question mastery test'],['mistakes','Mistake notebook'],['key',chapterIndex===0?'Workbook answer key':'Workbook coverage']];$('nav').innerHTML=`<div class="nav-label">Study dashboard</div>${items.map(([id,t])=>`<button class="nav ${page===id?'active':''}" onclick="show('${id}')">${esc(t)}${id==='mistakes'&&S.mistakes.length?`<span class="tick">${S.mistakes.length}</span>`:''}</button>`).join('')}<div class="nav-label">${D.lessons.length} lessons</div>${D.lessons.map((l,i)=>`<button class="nav ${page==='l'+i?'active':''}" onclick="show('l${i}')"><span class="num">${String(i+1).padStart(2,'0')}</span>${esc(l[0])}${S.done.includes(i)?'<span class="tick">✓</span>':''}</button>`).join('')}`;$('sidePct').textContent=Math.round(S.done.length/D.lessons.length*100)+'%';$('sideBar').style.width=S.done.length/D.lessons.length*100+'%';$('sideCount').textContent=S.done.length+' of '+D.lessons.length+' lessons complete';}
@@ -243,7 +243,7 @@ const coachBlank=()=>({version:1,records:{},seen:{},session:null,resume:null,day
 let C=coachBlank(),E={history:[],active:null};
 try{C={...C,...JSON.parse(localStorage.getItem(COACH_KEY)||'{}')};E={...E,...JSON.parse(localStorage.getItem(COACH_MOCK_KEY)||'{}')}}catch(e){}
 let storageOK=true, restoring=false, scrollTimer=0;
-function coachSave(){try{localStorage.setItem(COACH_KEY,JSON.stringify(C));localStorage.setItem(COACH_MOCK_KEY,JSON.stringify(E));storageOK=true}catch(e){storageOK=false}}
+function coachSave(){try{localStorage.setItem(COACH_KEY,JSON.stringify(C));localStorage.setItem(COACH_MOCK_KEY,JSON.stringify(E));storageOK=true}catch(e){storageOK=false};if(typeof sheetSyncReady === "function")sheetSyncReady()}
 function dayNum(d=new Date()){return Math.floor(Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())/86400000)}
 const today=()=>dayNum();const ck=(c,l)=>`${c}:${l}`;
 const splitKey=k=>k.split(':').map(Number);
@@ -383,4 +383,141 @@ show('dashboard');
 
 
 setInterval(()=>{let c=$('clock');if(c&&S.started){let s=Math.max(0,Math.floor((Date.now()-S.started)/1000));if(chapterIndex>=12&&S.mode==='full'){let r=Math.max(0,3600-s);c.textContent=r?'Remaining '+Math.floor(r/60)+':'+String(r%60).padStart(2,'0'):'Time is up — finish & score';c.style.color=r<300?'#c24141':''}else c.textContent='Elapsed '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}},500);render();
+</script><script>
+const sheetPairKey = 'icso-sheet-pair-v1';
+let sheetPair = null;
+try { sheetPair = JSON.parse(localStorage.getItem(sheetPairKey)); } catch {}
+let sheetTimer, sheetBusy = false, confirmedSummary = null, sheetMessage = '';
+const sheetEndpoint = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
+const sheetCode = /^[a-f0-9]{64}$/;
+
+function sheetSettings() {
+  const dialog = document.getElementById('sheet-settings');
+  dialog.querySelector('form').reset();
+  dialog.querySelector('[name=endpoint]').value = sheetPair?.url || '';
+  showSheetStatus();
+  dialog.showModal();
+}
+
+function showSheetStatus() {
+  const status = document.getElementById('sheet-status');
+  if (status) status.textContent = sheetMessage || (sheetPair ? 'Paired. Waiting for confirmation from Google Sheets.' : 'Google Sheet is disconnected.');
+}
+
+function pairSheet(event) {
+  event.preventDefault();
+  const {endpoint, code} = event.currentTarget.elements;
+  const url = endpoint.value.trim(), token = code.value.trim();
+  if (!sheetEndpoint.test(url) || !sheetCode.test(token)) {
+    sheetMessage = 'Enter the Apps Script deployment URL ending in /exec and the 64-character pairing code.';
+    showSheetStatus();
+    return;
+  }
+  const pairing = {url, token};
+  try { localStorage.setItem(sheetPairKey, JSON.stringify(pairing)); }
+  catch { sheetMessage = 'Browser storage is unavailable. Pairing could not be saved.'; showSheetStatus(); return; }
+  sheetPair = pairing;
+  code.value = '';
+  confirmedSummary = null;
+  sendSheetSummary();
+}
+
+function disconnectSheet() {
+  try { localStorage.removeItem(sheetPairKey); }
+  catch { sheetMessage = 'Could not remove the saved pairing.'; showSheetStatus(); return; }
+  sheetPair = null;
+  confirmedSummary = null;
+  sheetMessage = '';
+  showSheetStatus();
+}
+
+function collectSheetSummary() {
+  const chapters = units.map((unit, i) => {
+    const state = courseState(i);
+    const latest = state.history?.at(-1);
+    return [i + 1, unit.title, state.done.length, unit.lessons.length,
+      latest?.marks ?? null, latest?.max ?? null, state.mistakes.length];
+  });
+  const reserved = E.history.map(entry => [entry.date, 'Reserved mock ' + (entry.paper + 1), entry.marks, 60]);
+  const chapterMocks = CHAPTERS.slice(12).flatMap((chapter, i) =>
+    (courseState(i + 12).history || []).filter(entry => entry.mode === 'full')
+      .map(entry => [entry.date, 'Mock ' + (i + 1), entry.marks, entry.max]));
+  const mocks = [...reserved, ...chapterMocks]
+    .sort((a, b) => b[0].localeCompare(a[0])).slice(0, 100);
+  return {chapters, mocks};
+}
+
+function queueSheetSummary() {
+  if (!sheetPair) return;
+  clearTimeout(sheetTimer);
+  sheetTimer = setTimeout(sendSheetSummary, 1500);
+}
+
+async function sendSheetSummary() {
+  if (!sheetPair || sheetBusy) return;
+  const pairing = sheetPair;
+  if (!sheetEndpoint.test(pairing.url) || !sheetCode.test(pairing.token)) return;
+  if (!navigator.onLine) {
+    sheetMessage = 'Offline. Progress will sync when this page is back online.';
+    showSheetStatus();
+    return;
+  }
+  const summary = JSON.stringify(collectSheetSummary());
+  if (summary === confirmedSummary) return;
+  sheetBusy = true;
+  sheetMessage = 'Sending progress…';
+  showSheetStatus();
+  try {
+    const response = await fetch(pairing.url, {
+      method: 'POST',
+      credentials: 'omit',
+      headers: {'Content-Type': 'text/plain;charset=UTF-8'},
+      body: JSON.stringify({token: pairing.token, summary: JSON.parse(summary)}),
+      signal: AbortSignal.timeout(18000)
+    });
+    const result = await response.json();
+    if (!response.ok || result.ok !== true) throw new Error('Sync was rejected');
+    if (sheetPair === pairing) {
+      confirmedSummary = summary;
+      sheetMessage = 'Last confirmed sync ' + new Date().toLocaleString();
+    }
+  } catch {
+    if (sheetPair === pairing) sheetMessage = 'Sync was not confirmed. Check the deployment and pairing code. The app will retry.';
+  } finally {
+    sheetBusy = false;
+    showSheetStatus();
+    if (sheetPair !== pairing || summary !== JSON.stringify(collectSheetSummary())) queueSheetSummary();
+  }
+}
+
+document.body.insertAdjacentHTML('beforeend', `
+<dialog id="sheet-settings" class="modal">
+  <div class="modal-box">
+    <h2 class="h1">Google Sheet sync</h2>
+    <p>Send chapter completion and scores to your private Google Sheet.</p>
+    <form onsubmit="pairSheet(event)">
+      <label>Apps Script web app URL<input class="input w-full" name="endpoint" type="url" required spellcheck="false"></label>
+      <label>Pairing code<input class="input w-full" name="code" type="password" required autocomplete="off"></label>
+      <div class="actions">
+        <button class="btn btn-primary">Pair and sync</button>
+        <button class="btn" type="button" onclick="confirmedSummary=null;sendSheetSummary()">Sync now</button>
+        <button class="btn" type="button" onclick="disconnectSheet()">Disconnect</button>
+        <button class="btn" type="button" onclick="this.closest('dialog').close()">Close</button>
+      </div>
+    </form>
+    <p id="sheet-status" role="status"></p>
+  </div>
+</dialog>`);
+
+const sheetParentDashboard = parentDashboard;
+parentDashboard = function() {
+  return sheetParentDashboard() +
+    '<section class="panel"><button class="btn btn-outline" onclick="sheetSettings()">Google Sheet sync</button></section>';
+};
+window.addEventListener('online', queueSheetSummary);
+window.addEventListener('focus', queueSheetSummary);
+setInterval(queueSheetSummary, 60000);
+queueSheetSummary();
+
+function sheetSyncReady(){queueSheetSummary()}
 </script></body></html>
