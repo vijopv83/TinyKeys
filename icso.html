@@ -414,6 +414,8 @@ function showSheetStatus() {
   document.getElementById('sheet-detail-next').textContent = !sheetPair ? 'Pair this browser' :
     !navigator.onLine ? 'When this tab comes back online' :
     sheetBusy ? 'Waiting for the receiver’s response' :
+    sheetState === 'Pairing needs attention' ? 'Enter the pairing details again' :
+    sheetState === 'Progress could not be prepared' ? 'Reload this page and select Sync now' :
     sheetState === 'Sync unconfirmed' ? 'Automatic retry in about a minute, or select Sync now' :
     'Checks after study updates and about once a minute while this tab is open';
   document.getElementById('sheet-sync-now').disabled = !sheetPair || sheetBusy || !navigator.onLine;
@@ -494,14 +496,28 @@ function queueSheetSummary() {
 async function sendSheetSummary() {
   if (!sheetPair || sheetBusy) return;
   const pairing = sheetPair;
-  if (!sheetEndpoint.test(pairing.url) || !sheetCode.test(pairing.token)) return;
+  if (!sheetEndpoint.test(pairing.url) || !sheetCode.test(pairing.token)) {
+    sheetState = 'Pairing needs attention';
+    sheetMessage = 'The saved pairing is invalid. Enter the Deployment ID and 64-character pairing code again. No request was sent.';
+    showSheetStatus();
+    return;
+  }
   if (!navigator.onLine) {
     sheetMessage = 'Offline. Progress will sync when this page is back online.';
     showSheetStatus();
     return;
   }
-  const batch = collectSheetSummary();
-  const summary = JSON.stringify(batch);
+  let batch, summary;
+  try {
+    batch = collectSheetSummary();
+    summary = JSON.stringify(batch);
+  } catch (error) {
+    sheetState = 'Progress could not be prepared';
+    sheetMessage = 'The app could not prepare the study summary. No request was sent. Reload this page and try Sync now.';
+    console.error('ICSO could not prepare the Sheets summary', error);
+    showSheetStatus();
+    return;
+  }
   if (summary === confirmedSummary) {
     sheetState = 'Connected';
     showSheetStatus();
@@ -542,7 +558,7 @@ async function sendSheetSummary() {
   } finally {
     sheetBusy = false;
     showSheetStatus();
-    if (sheetPair !== pairing || summary !== JSON.stringify(collectSheetSummary())) queueSheetSummary();
+    if (sheetPair !== pairing) queueSheetSummary();
   }
 }
 
@@ -597,4 +613,4 @@ queueSheetSummary();
 
 function sheetSyncReady(){queueSheetSummary()}
 
-</script><footer style="padding:20px 12px;text-align:center;font-size:12px;opacity:.8" aria-label="App version">ICSO Study Lab · Version 2026.12.08.3</footer></body></html>
+</script><footer style="padding:20px 12px;text-align:center;font-size:12px;opacity:.8" aria-label="App version">ICSO Study Lab · Version 2026.12.08.4</footer></body></html>
